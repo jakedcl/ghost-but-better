@@ -44,6 +44,7 @@ export class AndroidAdapter {
     this.connection = 'usb';
     this.knownUsb = new Set();
     this.knownWifi = new Map();
+    this.tcpipMode = new Map();
     this.active = new Map();
     this.endedNotifications = new Set();
     this.healthFailures = new Map();
@@ -166,6 +167,7 @@ export class AndroidAdapter {
 
   async list() {
     const entries = await this.transports();
+    await this.revertMissingTcpip(entries);
     return Promise.all(entries.map(async entry => {
       const device = {id: `android:${entry.hardwareId || entry.serial}`, serial: entry.serial, ...(entry.hardwareId ? {hardwareId: entry.hardwareId} : {}), platform: 'android', name: (entry.fields.model || entry.serial).replaceAll('_', ' '), osVersion: '', connection: this.connection};
       if (entry.adbState !== 'device') return {...device, state: entry.adbState, detail: entry.adbState === 'unauthorized' ? 'Unlock this phone and accept the USB debugging prompt.' : 'Phone is offline. Reconnect it.'};
@@ -201,21 +203,59 @@ export class AndroidAdapter {
     if (!address || isIP(address) !== 4 || /^(?:127\.|169\.254\.|0\.)/.test(address)) throw new Error('Connect your phone to the same Wi-Fi network as this computer first.');
     const endpoint = wifiEndpoint(`${address}:5555`);
     await this.command(['-s', serial, 'tcpip', '5555']);
+    this.tcpipMode.set(serial, {usbSerial: serial, endpoint});
     // Android restarts adbd here; the location helper keeps running on the phone.
-    let connected = false;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (attempt) await new Promise(resolve => setTimeout(resolve, 750));
-      const result = await this.command(['connect', endpoint], {timeoutMs: 5000, tolerateFailure: true});
-      if (result.code === 0 && /(?:already )?connected to/i.test(result.output) && !/failed|cannot|unable/i.test(result.output)) { connected = true; break; }
+    try {
+      let connected = false;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 750));
+        const result = await this.command(['connect', endpoint], {timeoutMs: 5000, tolerateFailure: true});
+        if (result.code === 0 && /(?:already )?connected to/i.test(result.output) && !/failed|cannot|unable/i.test(result.output)) { connected = true; break; }
+      }
+      if (!connected) throw new Error('Could not reach your phone on Wi-Fi. Keep USB connected and check the network or firewall.');
+      const identity = (await this.shell(endpoint, ['getprop', 'ro.serialno'])).stdout.trim();
+      if (identity !== serial) throw new Error('The Wi-Fi phone does not match the selected USB phone. Staying on USB.');
+      const info = await this.info(endpoint);
+      const check = await this.readiness(endpoint, info.api);
+      if (!check.ready) throw new Error(check.detail);
+      this.tcpipMode.set(identity, {usbSerial: serial, endpoint});
+      this.knownWifi.set(endpoint, identity);
+      return {...device, serial: endpoint, hardwareId: identity, connection: 'wifi', state: 'ready', detail: 'Wi-Fi connected.'};
+    } catch (error) {
+      await this.revertTcpip(serial);
+      throw error;
     }
-    if (!connected) throw new Error('Could not reach your phone on Wi-Fi. Keep USB connected and check the network or firewall.');
-    const identity = (await this.shell(endpoint, ['getprop', 'ro.serialno'])).stdout.trim();
-    if (identity !== serial) throw new Error('The Wi-Fi phone does not match the selected USB phone. Staying on USB.');
-    const info = await this.info(endpoint);
-    const check = await this.readiness(endpoint, info.api);
-    if (!check.ready) throw new Error(check.detail);
-    this.knownWifi.set(endpoint, identity);
-    return {...device, serial: endpoint, hardwareId: identity, connection: 'wifi', state: 'ready', detail: 'Wi-Fi connected.'};
+  }
+
+  tcpipTargets(info) {
+    return [...new Set([info?.endpoint, info?.usbSerial].filter(Boolean))];
+  }
+
+  async revertTcpip(identity) {
+    const all = identity === undefined;
+    const entries = [...this.tcpipMode.entries()].filter(([id, info]) => all || id === identity || this.tcpipTargets(info).includes(identity));
+    for (const [id, info] of entries) {
+      let reverted = false;
+      for (const target of this.tcpipTargets(info)) {
+        try {
+          const result = await this.command(['-s', target, 'usb'], {timeoutMs: 5000, tolerateFailure: true});
+          if (result.code === 0 || /restarting in USB/i.test(result.output || '')) { reverted = true; break; }
+        } catch { /* The phone may already be gone. */ }
+      }
+      if (reverted || all) this.tcpipMode.delete(id);
+    }
+  }
+
+  async revertMissingTcpip(entries) {
+    const present = new Set();
+    for (const entry of entries) {
+      present.add(entry.serial);
+      if (entry.hardwareId) present.add(entry.hardwareId);
+    }
+    for (const [id, info] of [...this.tcpipMode]) {
+      if ([id, ...this.tcpipTargets(info)].some(value => present.has(value))) continue;
+      await this.revertTcpip(id);
+    }
   }
 
   async connectWifi({endpoint, code} = {}) {
@@ -382,6 +422,7 @@ export class AndroidAdapter {
   }
 
   async dispose({restore = true} = {}) {
+    await this.revertTcpip();
     if (!restore) return;
     const results = await Promise.allSettled([...this.active.values()].map(device => this.clear(device)));
     const failures = results.filter(result => result.status === 'rejected');

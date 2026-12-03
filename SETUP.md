@@ -124,7 +124,7 @@ If the iPhone does not appear, reconnect USB and enable **Show this iPhone when 
 
 ### Android on Mac or Windows
 
-**Already connected over USB (Android 8+):** Prepare the phone normally, put it on the same Wi-Fi network, then click **Switch to Wi-Fi**. Ghost reads the phone's Wi-Fi address, enables ADB TCP/IP on port 5555, and verifies the hardware identity before transferring the session. Use a trusted network. Restart the phone to disable this network-debugging mode. [Android's USB-assisted Wi-Fi flow](https://developer.android.com/tools/adb#wireless).
+**Already connected over USB (Android 8+):** Prepare the phone normally, put it on the same Wi-Fi network, then click **Switch to Wi-Fi**. Ghost reads the phone's Wi-Fi address, enables ADB TCP/IP on port 5555, and verifies the hardware identity before transferring the session. Use a trusted network. When you switch back to USB, the phone disconnects, or Ghost quits, it runs `adb usb` to stop ADB listening on Wi-Fi (best effort if the phone is already gone). You can also restart the phone to disable this mode. [Android's USB-assisted Wi-Fi flow](https://developer.android.com/tools/adb#wireless).
 
 **Without a cable (Android 11+):** Open **Manual setup and troubleshooting** in the connection panel.
 
