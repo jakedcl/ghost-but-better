@@ -417,7 +417,7 @@ test('active USB handoff keeps the same point, journals Wi-Fi, resumes route and
   t.after(() => c.pauseRouteMotion());
   await c.applyLocation(point);
   const oldId = c.state.session.id;
-  c.state.route = {status: 'running', traveledMeters: 320, point: {latitude: 0, longitude: 0}};
+  c.state.route = {status: 'running', traveledMeters: 320, point: {latitude: 0, longitude: 0}, speedMph: 25};
   adapter.prepareWifi = async d => { assert.equal(d.id, phone.id); assert.equal(c.state.session.status, 'active'); assert.equal(c.state.route.status, 'paused'); return wifiPhone; };
   adapter.set = async (d, target) => {
     assert.equal(d.connection, 'wifi'); assert.equal(target.latitude, 0); assert.equal(target.longitude, 0);
@@ -430,6 +430,7 @@ test('active USB handoff keeps the same point, journals Wi-Fi, resumes route and
   assert.notEqual(c.state.session.id, oldId);
   assert.equal(c.state.session.hardwareId, phone.serial);
   assert.equal(c.state.route.status, 'running'); assert.equal(c.state.route.traveledMeters, 320);
+  assert.equal(c.state.route.message, 'Following the road at 25 mph. Sending a location every second.');
   assert.equal(adapter.connection, 'wifi'); assert.ok(!calls.includes('clear'));
   await c.sessionEnded({deviceId: phone.id, sessionId: oldId, error: 'Old USB closed'});
   assert.equal(c.state.session.status, 'active');
@@ -473,4 +474,14 @@ test('idle USB handoff selects verified Wi-Fi without sending any location', asy
   await c.switchToWifi(phone.id);
   assert.equal(c.state.session, null); assert.equal(c.state.devices[0].serial, wifiPhone.serial);
   assert.deepEqual(calls, ['persist']);
+});
+
+test('switching back to USB asks Android to revert ADB TCP/IP mode', async () => {
+  const {c, adapter} = await fixture();
+  let reverted = 0;
+  adapter.revertTcpip = async () => { reverted += 1; };
+  await c.setConnection('wifi');
+  assert.equal(reverted, 0);
+  await c.setConnection('usb');
+  assert.equal(reverted, 1);
 });

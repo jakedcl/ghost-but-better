@@ -43,6 +43,7 @@ function rig({devices = 'USB123 device usb:1-2 product:test model:Pixel_8 transp
       stdout = (tracker ? trackerRunning : running) ? `ServiceRecord{123 u0 ${args.at(-1)}}\n` : '(nothing)\n';
     }
     else if (args.includes('broadcast')) stdout = `Broadcast completed: result=-1, data="${latitude} ${longitude} 0.0000000"\n`;
+    else if (args.includes('usb') && args[0] === '-s') stdout = 'restarting in USB mode\n';
     else if (!command.includes('pm grant') && !command.includes('appops set')) throw new Error(`Unexpected command: ${command}`);
     return {stdout, stderr: '', code: 0};
   };
@@ -405,6 +406,7 @@ test('USB-assisted Android Wi-Fi verifies the hardware identity before handing o
   assert.equal(result.id, phone.id); assert.equal(result.hardwareId, phone.serial); assert.equal(result.connection, 'wifi');
   assert.equal(adapter.connection, 'usb');
   assert.ok(calls.some(c => c.args.join(' ') === '-s USB123 tcpip 5555'));
+  assert.ok(!calls.some(c => c.args.includes('usb')));
   assert.ok(!calls.some(c => c.args.includes('start-foreground-service') || c.args.includes('stopservice')));
 });
 test('USB-assisted Wi-Fi refuses cellular-only phones and mismatched wireless identities', async () => {
@@ -417,6 +419,60 @@ test('USB-assisted Wi-Fi refuses cellular-only phones and mismatched wireless id
     }});
     await assert.rejects(adapter.prepareWifi({...phone, connection: 'usb'}), hasWifi ? /does not match/ : /same Wi-Fi/);
     assert.equal(adapter.connection, 'usb');
-    if (!hasWifi) assert.ok(!calls.some(c => c.args.includes('tcpip')));
+    if (!hasWifi) {
+      assert.ok(!calls.some(c => c.args.includes('tcpip')));
+      assert.ok(!calls.some(c => c.args.includes('usb')));
+    } else {
+      assert.ok(calls.some(c => c.args.join(' ') === '-s USB123 tcpip 5555'));
+      assert.ok(calls.some(c => c.args.join(' ') === '-s USB123 usb' || c.args.join(' ') === '-s 192.168.1.20:5555 usb'));
+    }
   }
+});
+
+test('failed USB-assisted Wi-Fi handoff reverts adbd to USB mode', async () => {
+  const {adapter, calls} = rig({override: args => {
+    if (args.includes('addr')) return {stdout: '3: wlan0    inet 192.168.1.20/24 scope global wlan0\n'};
+    if (args.includes('tcpip')) return {stdout: 'restarting in TCP mode port: 5555'};
+    if (args[0] === 'connect') return {stdout: 'failed to connect to 192.168.1.20:5555', code: 1};
+    if (args.includes('usb')) return {stdout: 'restarting in USB mode'};
+  }});
+  await assert.rejects(adapter.prepareWifi({...phone, connection: 'usb', state: 'ready'}), /Could not reach/);
+  assert.ok(calls.some(c => c.args.join(' ') === '-s USB123 tcpip 5555'));
+  assert.ok(calls.some(c => c.args.join(' ') === '-s USB123 usb' || c.args.join(' ') === '-s 192.168.1.20:5555 usb'));
+});
+
+test('USB-assisted Wi-Fi reverts adbd to USB on disconnect and quit', async () => {
+  const wifiSetup = args => {
+    if (args.includes('addr')) return {stdout: '3: wlan0    inet 192.168.1.20/24 brd 192.168.1.255 scope global wlan0\n'};
+    if (args.includes('tcpip')) return {stdout: 'restarting in TCP mode port: 5555'};
+    if (args[0] === 'connect') return {stdout: 'connected to 192.168.1.20:5555'};
+    if (args.includes('usb')) return {stdout: 'restarting in USB mode'};
+  };
+  const usbCall = calls => calls.some(c => c.args.join(' ') === '-s 192.168.1.20:5555 usb' || c.args.join(' ') === '-s USB123 usb');
+
+  const disconnected = rig({override: wifiSetup});
+  await disconnected.adapter.prepareWifi({...phone, connection: 'usb', state: 'ready'});
+  disconnected.calls.length = 0;
+  disconnected.adapter.connection = 'wifi';
+  await disconnected.adapter.list();
+  assert.ok(usbCall(disconnected.calls));
+
+  const quitting = rig({override: wifiSetup});
+  await quitting.adapter.prepareWifi({...phone, connection: 'usb', state: 'ready'});
+  quitting.calls.length = 0;
+  await quitting.adapter.dispose({restore: false});
+  assert.ok(usbCall(quitting.calls));
+  assert.equal(quitting.adapter.tcpipMode.size, 0);
+});
+
+test('ADB USB revert does not throw if the phone is already gone', async () => {
+  const {adapter} = rig({override: args => {
+    if (args.includes('addr')) return {stdout: '3: wlan0    inet 192.168.1.20/24 scope global wlan0\n'};
+    if (args.includes('tcpip')) return {stdout: 'restarting in TCP mode port: 5555'};
+    if (args[0] === 'connect') return {stdout: 'connected to 192.168.1.20:5555'};
+    if (args.includes('usb')) throw new Error('device not found');
+  }});
+  await adapter.prepareWifi({...phone, connection: 'usb', state: 'ready'});
+  await adapter.dispose({restore: false});
+  assert.equal(adapter.tcpipMode.size, 0);
 });

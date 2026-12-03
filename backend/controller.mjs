@@ -182,6 +182,7 @@ export class Controller extends EventEmitter {
       this.state.preferences.connection = connection;
       try { await this.persist(); } catch (error) { this.state.preferences.connection = previous; throw error; }
       for (const adapter of Object.values(this.adapters)) adapter.connection = connection;
+      if (connection === 'usb') await this.adapters.android?.revertTcpip?.();
       this.state.devices = [];
       await this.scan();
     });
@@ -196,7 +197,7 @@ export class Controller extends EventEmitter {
       const resumeMotion = () => {
         if (wasRunning && this.state.route?.status === 'paused' && this.state.session?.status === 'active' && !this.closing && !this.suspended) {
           this.state.route.status = 'running';
-          this.state.route.message = 'Following the road at 45 mph. Sending a location every second.';
+          this.state.route.message = routeSpeedMessage(this.state.route.speedMph ?? DEFAULT_ROUTE_SPEED_MPH);
           this.routeStepAt = this.clock(); this.scheduleRouteTick();
         }
       };
