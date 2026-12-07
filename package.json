@@ -31,7 +31,7 @@
     "electron-builder": "26.15.3",
     "io.appium.settings": "8.0.9",
     "playwright": "1.62.1",
-    "vite": "8.3.0"
+    "vite": "8.3.3"
   },
   "build": {
     "appId": "org.ghostlocation.desktop",
