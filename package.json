@@ -27,7 +27,7 @@
     "lucide": "^0.577.0"
   },
   "devDependencies": {
-    "electron": "44.3.0",
+    "electron": "44.9.1",
     "electron-builder": "26.15.3",
     "io.appium.settings": "8.0.9",
     "playwright": "1.62.1",
