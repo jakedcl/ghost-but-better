@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { place, text, geocoderUrl } from './validation.mjs';
-import { Router, measurePath, pointAlong, mphToMps, DEFAULT_ROUTE_SPEED_MPH, MIN_ROUTE_SPEED_MPH, MAX_ROUTE_SPEED_MPH } from './routing.mjs';
+import { Router, measurePath, pointAlong, mphToMps, DEFAULT_ROUTE_SPEED_MPH, MIN_ROUTE_SPEED_MPH, MAX_ROUTE_SPEED_MPH, normalizeWaitSeconds, locateStops, advanceRouteProgress, routeFinished, routeRemainingSeconds, waitingMessage } from './routing.mjs';
 
 const routeSpeedMessage = mph => `Following the road at ${mph} mph. Sending a location every second.`;
 const normalizeRouteSpeed = mph => {
@@ -197,7 +197,7 @@ export class Controller extends EventEmitter {
       const resumeMotion = () => {
         if (wasRunning && this.state.route?.status === 'paused' && this.state.session?.status === 'active' && !this.closing && !this.suspended) {
           this.state.route.status = 'running';
-          this.state.route.message = routeSpeedMessage(this.state.route.speedMph ?? DEFAULT_ROUTE_SPEED_MPH);
+          this.state.route.message = this.routeMotionMessage(this.state.route);
           this.routeStepAt = this.clock(); this.scheduleRouteTick();
         }
       };
@@ -305,7 +305,14 @@ export class Controller extends EventEmitter {
       catch (error) { this.state.session = previous; throw error; }
       const speedMph = route ? normalizeRouteSpeed(routeSpeedMph) : null;
       const speedMps = speedMph ? mphToMps(speedMph) : 0;
-      this.state.route = route ? { id: route.id, deviceId: device.id, status: 'starting', speedMph, distanceMeters: route.distanceMeters, traveledMeters: 0, remainingSeconds: route.distanceMeters / speedMps, point, message: 'Sending the route start to your phone…' } : null;
+      this.state.route = route ? { id: route.id, deviceId: device.id, status: 'starting', speedMph, distanceMeters: route.distanceMeters, traveledMeters: 0, point, message: 'Sending the route start to your phone…' } : null;
+      if (route) {
+        const progress = this.state.route;
+        progress.stops = this.routeStops?.length === route.waypoints.length ? structuredClone(this.routeStops) : locateStops(this.routePath, route.waypoints);
+        progress.dwell = null; progress.nextStopIndex = 0;
+        advanceRouteProgress(progress, progress.stops, 0, speedMps);
+        progress.remainingSeconds = routeRemainingSeconds(progress, progress.stops, speedMps);
+      }
       this.notify();
       this.resumeSessionId = wasLive ? current.id : null;
       this.retryAt = 0; this.retryAttempts = 0;
@@ -450,16 +457,18 @@ export class Controller extends EventEmitter {
     if (this.state.busy || (this.state.route && this.state.session)) throw new Error('Finish the current operation and restore real location before changing the route.');
     this.plannedRoute = route;
     this.routePath = measurePath(route.coordinates);
+    this.routeStops = locateStops(this.routePath, route.waypoints);
     return this.getRoute();
   }
-  async startRoute({ deviceId, routeId, speedMph = DEFAULT_ROUTE_SPEED_MPH } = {}) {
+  async startRoute({ deviceId, routeId, speedMph = DEFAULT_ROUTE_SPEED_MPH, waitSeconds } = {}) {
     const route = this.plannedRoute;
     if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
     if (this.state.route && this.state.session) throw new Error('Restore real location before starting another route.');
+    if (waitSeconds != null) this.applyStopWaits(route, waitSeconds);
     await this.applyLocation({ deviceId, ...pointAlong(this.routePath, 0), label: `Route to ${route.waypoints.at(-1).label}` }, route, speedMph);
     if (this.closing || this.suspended || this.state.session?.status !== 'active' || this.state.route?.status !== 'starting') return this.snapshot();
     this.state.route.status = 'running';
-    this.state.route.message = routeSpeedMessage(this.state.route.speedMph);
+    this.state.route.message = this.routeMotionMessage(this.state.route);
     this.routeStepAt = this.clock();
     this.scheduleRouteTick(); this.notify(); return this.snapshot();
   }
@@ -492,7 +501,7 @@ export class Controller extends EventEmitter {
           await this.sessionEnded({ deviceId: current.deviceId, sessionId: current.id, error: error.message }); throw error;
         }
       }
-      route.status = 'running'; route.message = routeSpeedMessage(route.speedMph);
+      route.status = 'running'; route.message = this.routeMotionMessage(route);
       this.routeStepAt = this.clock(); this.scheduleRouteTick();
     });
   }
@@ -502,11 +511,24 @@ export class Controller extends EventEmitter {
     const mph = normalizeRouteSpeed(speedMph);
     route.speedMph = mph;
     const speedMps = mphToMps(mph);
-    route.remainingSeconds = (route.distanceMeters - route.traveledMeters) / speedMps;
-    if (route.status === 'running') route.message = routeSpeedMessage(mph);
+    route.remainingSeconds = route.stops ? routeRemainingSeconds(route, route.stops, speedMps) : (route.distanceMeters - route.traveledMeters) / speedMps;
+    if (route.status === 'running' && !route.dwell) route.message = routeSpeedMessage(mph);
     await this.persist();
     this.notify();
     return this.snapshot();
+  }
+  // Wait times can be edited after planning without re-planning the road.
+  applyStopWaits(route, waitSeconds) {
+    if (!Array.isArray(waitSeconds) || waitSeconds.length !== route.waypoints.length) throw new Error('Wait times must match the planned route stops.');
+    route.waypoints = route.waypoints.map((waypoint, i) => {
+      const { waitSeconds: _previous, ...rest } = waypoint;
+      const seconds = normalizeWaitSeconds(waitSeconds[i]);
+      return seconds ? { ...rest, waitSeconds: seconds } : rest;
+    });
+    this.routeStops = locateStops(this.routePath, route.waypoints);
+  }
+  routeMotionMessage(route) {
+    return route.dwell ? waitingMessage(route.dwell) : routeSpeedMessage(route.speedMph ?? DEFAULT_ROUTE_SPEED_MPH);
   }
   scheduleRouteTick(delay = 1000) {
     clearTimeout(this.routeTimer);
@@ -531,22 +553,31 @@ export class Controller extends EventEmitter {
       try {
         const device = this.device(current.deviceId);
         const speedMps = mphToMps(route.speedMph ?? DEFAULT_ROUTE_SPEED_MPH);
-        const distance = Math.min(route.distanceMeters, route.traveledMeters + speedMps * elapsed / 1000);
-        const point = pointAlong(this.routePath, distance);
+        let distance;
+        if (route.stops) {
+          advanceRouteProgress(route, route.stops, elapsed / 1000, speedMps);
+          distance = Math.min(route.distanceMeters, route.traveledMeters);
+        } else distance = Math.min(route.distanceMeters, route.traveledMeters + speedMps * elapsed / 1000);
+        // While waiting, resend the stop's exact coordinate every second.
+        const point = route.dwell ? pointAlong(this.routePath, route.stops[route.dwell.index].distanceMeters) : pointAlong(this.routePath, distance);
         // Record the attempted point before sending. Recovery holds this point;
         // it never advances the route while transport state is uncertain.
         Object.assign(current, point);
-        Object.assign(route, { point, traveledMeters: distance, remainingSeconds: (route.distanceMeters - distance) / speedMps });
+        Object.assign(route, { point, traveledMeters: distance, remainingSeconds: route.stops ? routeRemainingSeconds(route, route.stops, speedMps) : (route.distanceMeters - distance) / speedMps });
         const adapter = this.adapters[device.platform];
         const result = await (adapter.update ? adapter.update(device, { ...point, sessionId: current.id }) : adapter.set(device, { ...point, sessionId: current.id }));
         if (this.state.session !== current || current.status !== 'active' || this.closing) return;
         current.lastRefreshAt = result?.refreshedAt || new Date(this.now()).toISOString();
         current.refreshCount = (current.refreshCount || 0) + 1;
         current.refreshIntervalMs = 1000; current.refreshSource = 'command-ack';
-        if (distance >= route.distanceMeters) {
+        const finished = route.stops ? routeFinished(route, route.stops) : distance >= route.distanceMeters;
+        if (finished) {
           route.status = 'completed'; route.message = 'Arrived. Your phone holds the destination until you restore real location.';
           await this.persist();
-        } else if (this.clock() - started >= 1000) {
+        } else if (route.stops && this.state.route === route && route.status === 'running') {
+          route.message = this.routeMotionMessage(route);
+        }
+        if (!finished && this.clock() - started >= 1000) {
           this.pauseRouteMotion('Location updates are taking longer than a second. Check the connection, then resume.');
           await this.persist();
         }

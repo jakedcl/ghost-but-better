@@ -79,6 +79,7 @@ Ghost displays command acknowledgements on iPhone and helper readbacks on Androi
 
 1. Select **Route**. Search or drop a pin for the start, then click **Add selected pin to route**.
 2. Add a destination the same way. You can add up to 12 stops, in travel order.
+   - Optional: type a **Wait** time next to a stop (minutes, or m:ss such as `1:30`) to stay there before continuing. Leave it empty for no wait.
 3. Click **Plan road route**. Inspect the road line and distance before starting. Pins may snap to nearby roads; disconnected roads fail planning.
 4. Click **Start route · 45 mph**. The phone moves to the first road point, then follows the route at **45 mph**. Ghost sends a new target every **one second**.
 5. **Pause route** holds the current point; **Resume route · 45 mph** continues. Arrival holds the destination. Check motion in the phone's map as well as Ghost's blue dot.

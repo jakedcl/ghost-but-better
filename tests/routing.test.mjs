@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Router, measurePath, pointAlong, distanceBetween, ROUTE_SPEED_MPS, mphToMps, MIN_ROUTE_SPEED_MPH, MAX_ROUTE_SPEED_MPH } from '../backend/routing.mjs';
+import { Router, measurePath, pointAlong, distanceBetween, ROUTE_SPEED_MPS, mphToMps, MIN_ROUTE_SPEED_MPH, MAX_ROUTE_SPEED_MPH, normalizeWaitSeconds, locateStops, advanceRouteProgress, routeFinished, routeRemainingSeconds, waitingMessage } from '../backend/routing.mjs';
 import { Controller } from '../backend/controller.mjs';
 import { defaults } from '../backend/store.mjs';
 
@@ -164,4 +164,133 @@ test('route start accepts a custom playback speed', async t => {
   assert.equal(f.c.state.route.status, 'running');
   f.advance(1000); await f.c.tickRoute();
   close(f.c.state.route.traveledMeters, customMps);
+});
+
+test('stop waits are located along the road in travel order, including loops', () => {
+  const loop = measurePath([[0, 0], [0.001, 0], [0.001, 0.001], [0, 0.001], [0, 0]]);
+  const stops = locateStops(loop, [
+    { latitude: 0, longitude: 0 },
+    { latitude: 0, longitude: 0.001, waitSeconds: 90 },
+    { latitude: 0, longitude: 0 },
+  ]);
+  close(stops[0].distanceMeters, 0);
+  close(stops[1].distanceMeters, loop.distanceMeters * 0.25, 0.01);
+  close(stops[2].distanceMeters, loop.distanceMeters, 0.01);
+  assert.equal(stops[1].waitSeconds, 90);
+  assert.equal(stops[0].waitSeconds, 0);
+  for (const bad of [-1, 'abc', 25 * 3600]) assert.throws(() => normalizeWaitSeconds(bad));
+});
+
+test('playback holds at stops with waits, carries leftover time, and waits at the destination', () => {
+  const stops = [
+    { index: 0, distanceMeters: 0, waitSeconds: 0 },
+    { index: 1, distanceMeters: 100, waitSeconds: 5 },
+    { index: 2, distanceMeters: 200, waitSeconds: 3 },
+  ];
+  const progress = { traveledMeters: 0, dwell: null, nextStopIndex: 0 };
+  advanceRouteProgress(progress, stops, 0, 20);
+  for (let i = 0; i < 5; i++) advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.traveledMeters, 100);
+  close(progress.dwell.remainingSeconds, 5);
+  advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.dwell.remainingSeconds, 4);
+  assert.equal(waitingMessage(progress.dwell), 'Waiting at Stop 2, 0:04 left. Your phone holds this stop.');
+  for (let i = 0; i < 4; i++) advanceRouteProgress(progress, stops, 1, 20);
+  assert.equal(progress.dwell, null);
+  close(progress.traveledMeters, 100);
+  // One tick covers the end of the wait and part of the next leg.
+  progress.dwell = { index: 1, remainingSeconds: 0.25 };
+  advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.traveledMeters, 115);
+  for (let i = 0; i < 4; i++) advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.traveledMeters, 195);
+  advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.traveledMeters, 200);
+  close(progress.dwell.remainingSeconds, 2.25);
+  assert.equal(routeFinished(progress, stops), false);
+  close(routeRemainingSeconds(progress, stops, 20), 2.25);
+  for (let i = 0; i < 3; i++) advanceRouteProgress(progress, stops, 1, 20);
+  assert.equal(routeFinished(progress, stops), true);
+});
+
+test('a wait at the start holds the phone before moving', () => {
+  const stops = [{ index: 0, distanceMeters: 0, waitSeconds: 2 }, { index: 1, distanceMeters: 100, waitSeconds: 0 }];
+  const progress = { traveledMeters: 0, dwell: null, nextStopIndex: 0 };
+  advanceRouteProgress(progress, stops, 0, 20);
+  assert.equal(progress.dwell.index, 0);
+  advanceRouteProgress(progress, stops, 1, 20);
+  close(progress.traveledMeters, 0);
+  advanceRouteProgress(progress, stops, 1.5, 20);
+  close(progress.traveledMeters, 10);
+});
+
+const cornerPlan = () => ({ ...structuredClone(plan), waypoints: [plan.waypoints[0], { latitude: 0, longitude: 0.001, label: 'Corner' }, plan.waypoints[1]] });
+async function dwellFixture(t, waits) {
+  const f = await fixture(t);
+  f.c.router = { plan: async () => cornerPlan() };
+  await f.c.planRoute(cornerPlan().waypoints);
+  await f.c.startRoute({ deviceId: f.phone.id, routeId: plan.id, waitSeconds: waits });
+  f.tick = async (seconds = 1) => { for (let i = 0; i < seconds; i++) { f.advance(1000); await f.c.tickRoute(); } };
+  return f;
+}
+
+test('route waits at an intermediate stop, keeps resending it, and continues afterwards', async t => {
+  const f = await dwellFixture(t, [0, 4, 0]);
+  f.calls.length = 0;
+  await f.tick(6);
+  let route = f.c.state.route;
+  assert.equal(route.status, 'running');
+  assert.equal(route.dwell?.index, 1);
+  assert.match(route.message, /^Waiting at Stop 2, 0:0\d left\. Your phone holds this stop\.$/);
+  const corner = pointAlong(path, route.stops[1].distanceMeters);
+  const held = f.calls.filter(c => c[0] === 'update').slice(-1)[0][2];
+  close(held.latitude, corner.latitude, 1e-9); close(held.longitude, corner.longitude, 1e-9);
+  const before = f.calls.filter(c => c[0] === 'update').length;
+  await f.tick(2);
+  assert.equal(f.calls.filter(c => c[0] === 'update').length, before + 2, 'Still sends every second while waiting');
+  assert.equal(f.c.state.route.traveledMeters, route.traveledMeters);
+  await f.tick(3);
+  route = f.c.state.route;
+  assert.equal(route.dwell, null);
+  assert.ok(route.traveledMeters > route.stops[1].distanceMeters, 'Continues after the wait');
+  assert.match(route.message, /^Following the road at 45 mph/);
+});
+
+test('pause and resume during a wait keep the remaining wait; Restore ends it', async t => {
+  const f = await dwellFixture(t, [0, 10, 0]);
+  await f.tick(7);
+  assert.equal(f.c.state.route.dwell?.index, 1);
+  await f.c.pauseRoute();
+  const remaining = f.c.state.route.dwell.remainingSeconds;
+  f.advance(30000); await f.c.tickRoute();
+  assert.equal(f.c.state.route.status, 'paused');
+  close(f.c.state.route.dwell.remainingSeconds, remaining);
+  await f.c.resumeRoute();
+  assert.match(f.c.state.route.message, /^Waiting at Stop 2/);
+  await f.tick(1);
+  close(f.c.state.route.dwell.remainingSeconds, remaining - 1);
+  await f.c.stopLocation();
+  assert.equal(f.c.state.route, null);
+});
+
+test('speed changes during a wait apply to the next moving leg; destination wait delays completion', async t => {
+  const f = await dwellFixture(t, [0, 0, 3]);
+  await f.tick(3);
+  await f.c.setRouteSpeed({ speedMph: 15 });
+  const slow = mphToMps(15);
+  const traveled = f.c.state.route.traveledMeters;
+  await f.tick(1);
+  close(f.c.state.route.traveledMeters, traveled + slow);
+  while (f.c.state.route.status === 'running' && !f.c.state.route.dwell) await f.tick(1);
+  assert.equal(f.c.state.route.dwell?.index, 2);
+  assert.equal(f.c.state.route.status, 'running');
+  await f.tick(4);
+  assert.equal(f.c.state.route.status, 'completed');
+});
+
+test('routes planned without waits behave as before and invalid waits are rejected', async t => {
+  const f = await dwellFixture(t, undefined);
+  assert.ok(f.c.state.route.stops.every(stop => stop.waitSeconds === 0));
+  await assert.rejects(dwellFixture(t, [0, 5]), /match the planned route stops/);
+  await assert.rejects(dwellFixture(t, [0, -5, 0]), /zero or more/);
 });
