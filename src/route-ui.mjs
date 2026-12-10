@@ -32,3 +32,10 @@ export function routePrimaryMode({ active, running, paused, completed, hasPlan, 
   if (hasPlan) return 'start';
   return 'plan';
 }
+
+// Time left on a route. A running or paused route reports its own remaining time;
+// before it starts, work it out from the distance and the speed picked in the menu.
+export function routeEstimateSeconds({ distanceMeters, speedMph, remainingSeconds }) {
+  if (Number.isFinite(remainingSeconds)) return remainingSeconds;
+  return distanceMeters / (speedMph * 1609.344 / 3600);
+}

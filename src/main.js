@@ -8,7 +8,7 @@ import {
   ChevronLeft, GripVertical,
 } from 'lucide';
 import { createPreviewBridge } from './preview.js';
-import { routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from './route-ui.mjs';
+import { routeEstimateSeconds, routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from './route-ui.mjs';
 
 const isPreview = !window.ghost;
 const detectedHost = /Windows/i.test(navigator.userAgent) ? 'windows' : 'mac';
@@ -496,7 +496,7 @@ function renderRoute() {
   $('#route-summary').hidden = !routePlan;
   const speedMph = route?.speedMph ?? routeSpeedMph;
   if (route?.speedMph) routeSpeedMph = route.speedMph;
-  if (routePlan) setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${speedMph} mph · 1 sec updates</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${route?.traveledMeters || 0}"></progress><p>${route?.status === 'completed' ? 'Arrived at destination' : `${routeTime(route?.remainingSeconds ?? routePlan.durationSeconds)} ${active ? 'remaining' : `at ${speedMph} mph`}`}</p>`);
+  if (routePlan) setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${speedMph} mph · 1 sec updates</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${route?.traveledMeters || 0}"></progress><p>${route?.status === 'completed' ? 'Arrived at destination' : `${routeTime(routeEstimateSeconds({ distanceMeters: routePlan.distanceMeters, speedMph, remainingSeconds: route?.remainingSeconds }))} ${active ? 'remaining' : `at ${speedMph} mph`}`}</p>`);
   $('#route-speed-wrap').hidden = !routePlan;
   const speedSelect = $('#route-speed');
   speedSelect.value = String(speedMph);

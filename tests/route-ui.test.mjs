@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from '../src/route-ui.mjs';
+import { routeEstimateSeconds, routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from '../src/route-ui.mjs';
 
 test('route primary button label switches between plan and start', () => {
   assert.equal(routePrimaryLabel({ busy: false, running: false, paused: false, completed: false, hasPlan: false, stopCount: 1 }), 'Plan road route');
@@ -27,4 +27,11 @@ test('route primary button mode and disabled state follow planning and playback'
 test('stopsMatch compares coordinates within one metre', () => {
   assert.equal(stopsMatch({ latitude: 41.88, longitude: -87.62 }, { latitude: 41.8800004, longitude: -87.6199996 }), true);
   assert.equal(stopsMatch({ latitude: 41.88, longitude: -87.62 }, { latitude: 41.881, longitude: -87.62 }), false);
+});
+
+test('route estimate follows the chosen speed before the route starts', () => {
+  const distanceMeters = 3.4 * 1609.344;
+  assert.equal(Math.round(routeEstimateSeconds({ distanceMeters, speedMph: 45 })), 272);
+  assert.equal(Math.round(routeEstimateSeconds({ distanceMeters, speedMph: 5 })), 2448);
+  assert.equal(routeEstimateSeconds({ distanceMeters, speedMph: 5, remainingSeconds: 40 }), 40);
 });
