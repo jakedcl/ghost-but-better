@@ -8,7 +8,7 @@ import {
   ChevronLeft, GripVertical,
 } from 'lucide';
 import { createPreviewBridge } from './preview.js';
-import { routeEstimateSeconds, routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from './route-ui.mjs';
+import { formatWaitInput, parseWaitInput, routeEstimateSeconds, routePrimaryDisabled, routePrimaryLabel, routePrimaryMode, stopsMatch } from './route-ui.mjs';
 
 const isPreview = !window.ghost;
 const detectedHost = /Windows/i.test(navigator.userAgent) ? 'windows' : 'mac';
@@ -477,10 +477,24 @@ function renderRoute() {
       setContent('#route-pin-row', '');
     }
   }
-  setContent('#route-stops', routeStops.map((stop, i) => `<li class="route-stop-item" draggable="${canEditStops ? 'true' : 'false'}" data-stop-index="${i}"><span class="route-stop-control" aria-hidden="true">${icon('grip-vertical')}</span><span class="route-stop-number">${i + 1}</span><div class="route-stop-copy"><strong>${formatCoordinate(stop.latitude)} · ${formatCoordinate(stop.longitude, false)}</strong><small>${i === 0 ? 'Start' : i === routeStops.length - 1 ? 'Destination' : 'Via'}</small></div><button class="icon-button" data-remove-stop="${i}" aria-label="Remove stop ${i + 1}" ${canEditStops ? '' : 'disabled'}>${icon('x')}</button></li>`).join(''));
+  setContent('#route-stops', routeStops.map((stop, i) => `<li class="route-stop-item" draggable="${canEditStops ? 'true' : 'false'}" data-stop-index="${i}"><span class="route-stop-control" aria-hidden="true">${icon('grip-vertical')}</span><span class="route-stop-number">${i + 1}</span><div class="route-stop-copy"><strong>${formatCoordinate(stop.latitude)} · ${formatCoordinate(stop.longitude, false)}</strong><small>${i === 0 ? 'Start' : i === routeStops.length - 1 ? 'Destination' : 'Via'}</small></div><label class="route-stop-wait" title="Optional: stay at this stop before continuing. Minutes, or m:ss."><span>Wait</span><input type="text" inputmode="numeric" placeholder="0" data-wait-stop="${i}" aria-label="Wait at stop ${i + 1}, in minutes or m:ss" value="${esc(formatWaitInput(stop.waitSeconds))}" ${canEditStops ? '' : 'disabled'}><span>min</span></label><button class="icon-button" data-remove-stop="${i}" aria-label="Remove stop ${i + 1}" ${canEditStops ? '' : 'disabled'}>${icon('x')}</button></li>`).join(''));
   document.querySelectorAll('[data-remove-stop]').forEach(button => { button.onclick = () => {
     routeStops.splice(Number(button.dataset.removeStop), 1); routePlan = null; drawRoute(); renderRoute(); paintIcons();
   }; });
+  document.querySelectorAll('[data-wait-stop]').forEach((input) => {
+    input.draggable = false;
+    const saveWait = () => {
+      const stop = routeStops[Number(input.dataset.waitStop)];
+      if (!stop) return;
+      const seconds = parseWaitInput(input.value);
+      if (seconds) stop.waitSeconds = seconds; else delete stop.waitSeconds;
+    };
+    // Save while typing so Plan/Start never reads a stale value; tidy the text on blur.
+    input.oninput = saveWait;
+    input.onchange = () => { saveWait(); input.value = formatWaitInput(routeStops[Number(input.dataset.waitStop)]?.waitSeconds); };
+    input.onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); input.blur(); } };
+    input.ondragstart = (event) => event.preventDefault();
+  });
   document.querySelectorAll('.route-stop-item[draggable="true"]').forEach((item) => {
     item.ondragstart = (event) => { routeDragIndex = Number(item.dataset.stopIndex); item.classList.add('dragging'); event.dataTransfer?.setData('text/plain', item.dataset.stopIndex); };
     item.ondragend = () => { routeDragIndex = null; item.classList.remove('dragging'); };
@@ -496,7 +510,7 @@ function renderRoute() {
   $('#route-summary').hidden = !routePlan;
   const speedMph = route?.speedMph ?? routeSpeedMph;
   if (route?.speedMph) routeSpeedMph = route.speedMph;
-  if (routePlan) setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${speedMph} mph · 1 sec updates</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${route?.traveledMeters || 0}"></progress><p>${route?.status === 'completed' ? 'Arrived at destination' : `${routeTime(routeEstimateSeconds({ distanceMeters: routePlan.distanceMeters, speedMph, remainingSeconds: route?.remainingSeconds }))} ${active ? 'remaining' : `at ${speedMph} mph`}`}</p>`);
+  if (routePlan) setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${speedMph} mph · 1 sec updates</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${route?.traveledMeters || 0}"></progress><p>${route?.status === 'completed' ? 'Arrived at destination' : `${routeTime(routeEstimateSeconds({ distanceMeters: routePlan.distanceMeters, speedMph, remainingSeconds: route?.remainingSeconds ?? (routeStops.some((stop) => stop.waitSeconds) ? routePlan.distanceMeters / (speedMph * 1609.344 / 3600) + routeStops.reduce((sum, stop) => sum + (stop.waitSeconds || 0), 0) : undefined) }))} ${active ? 'remaining' : `at ${speedMph} mph`}`}</p>`);
   $('#route-speed-wrap').hidden = !routePlan;
   const speedSelect = $('#route-speed');
   speedSelect.value = String(speedMph);
@@ -551,7 +565,7 @@ function renderSession() {
   const recoveryText = recovering ? `<span class="session-recovery">${session.autoReconnect ? 'Ghost will retry this phone automatically. Restore cancels retry.' : 'Reconnect this phone, then retry or restore.'}</span>` : '';
   const statusIcon = session?.status === 'reconnecting' ? 'refresh-cw' : session ? ['unknown', 'error', 'waiting'].includes(session.status) ? 'help-circle' : 'map-pin' : 'circle';
   const routeSpeed = state.route?.speedMph ?? routeSpeedMph;
-  setContent('#session-status', `<span class="session-status-icon">${icon(statusIcon, session?.status === 'reconnecting' ? 'spin' : '')}</span><div><strong>${session ? session.status === 'active' && state.route ? ({ running: `Following route · ${routeSpeed} mph`, paused: 'Route paused', completed: 'Arrived', starting: 'Starting route…' }[state.route.status]) : labels[session.status] || 'Session needs attention' : 'Ready'}</strong><span>${esc(state.route?.message || session?.message || (session ? session.label || 'Keep your phone connected.' : state.devices.some((device) => device.state === 'ready') ? 'Choose a place to begin.' : 'Connect a phone and choose a place.'))}</span>${recoveryText}${refreshText}</div>${session?.status === 'active' ? '<span class="live-tag"><span></span>Active</span>' : ''}`);
+  setContent('#session-status', `<span class="session-status-icon">${icon(statusIcon, session?.status === 'reconnecting' ? 'spin' : '')}</span><div><strong>${session ? session.status === 'active' && state.route ? ({ running: state.route.dwell ? `Waiting at Stop ${state.route.dwell.index + 1}` : `Following route · ${routeSpeed} mph`, paused: state.route.dwell ? `Paused at Stop ${state.route.dwell.index + 1}` : 'Route paused', completed: 'Arrived', starting: 'Starting route…' }[state.route.status]) : labels[session.status] || 'Session needs attention' : 'Ready'}</strong><span>${esc(state.route?.message || session?.message || (session ? session.label || 'Keep your phone connected.' : state.devices.some((device) => device.state === 'ready') ? 'Choose a place to begin.' : 'Connect a phone and choose a place.'))}</span>${recoveryText}${refreshText}</div>${session?.status === 'active' ? '<span class="live-tag"><span></span>Active</span>' : ''}`);
 }
 
 function renderRuntime() {
@@ -729,7 +743,7 @@ $('#route-play').onclick = async () => {
     if (planned) { routePlan = planned; drawRoute(); fitRoute(); renderRoute(); paintIcons(); }
     return;
   }
-  if (action === 'start') return runOperation(() => api.startRoute({ deviceId: selectedDeviceId, routeId: routePlan?.id, speedMph: routeSpeedMph }));
+  if (action === 'start') return runOperation(() => api.startRoute({ deviceId: selectedDeviceId, routeId: routePlan?.id, speedMph: routeSpeedMph, waitSeconds: routeStops.map((stop) => stop.waitSeconds || 0) }));
 };
 $('#route-speed').onchange = (event) => {
   const mph = Number(event.target.value);

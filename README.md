@@ -140,6 +140,12 @@ Choose **Route**, select a start using search, coordinates, or a map pin, and cl
 stops, in order. **Plan road route** previews the driving route. **Start route**
 moves the selected phone to the first road point and begins playback.
 
+Each stop has an optional **Wait** box (minutes, or m:ss like `1:30`). Playback drives to
+that stop at the current speed, holds the phone there for the wait, showing
+"Waiting at Stop 2, 4:32 left", then continues. Pause, Resume, and Restore work
+during a wait, and the remaining wait is kept on resume. Routes are not saved, so
+wait times last for the current session only.
+
 Ghost uses the open-source [OSRM](https://github.com/Project-OSRM/osrm-backend)
 routing service with OpenStreetMap roads. Pins snap to roads within 1 km; if no
 connected driving route exists, planning fails instead of drawing a straight line.

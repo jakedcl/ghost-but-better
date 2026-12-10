@@ -35,3 +35,17 @@ test('route estimate follows the chosen speed before the route starts', () => {
   assert.equal(Math.round(routeEstimateSeconds({ distanceMeters, speedMph: 5 })), 2448);
   assert.equal(routeEstimateSeconds({ distanceMeters, speedMph: 5, remainingSeconds: 40 }), 40);
 });
+
+test('stop wait input accepts minutes or m:ss and treats empty or invalid text as no wait', async () => {
+  const { parseWaitInput, formatWaitInput } = await import('../src/route-ui.mjs');
+  assert.equal(parseWaitInput(''), 0);
+  assert.equal(parseWaitInput('10'), 600);
+  assert.equal(parseWaitInput('1:30'), 90);
+  assert.equal(parseWaitInput('0:45'), 45);
+  assert.equal(parseWaitInput('abc'), 0);
+  assert.equal(parseWaitInput('-3'), 0);
+  assert.equal(formatWaitInput(600), '10');
+  assert.equal(formatWaitInput(90), '1:30');
+  assert.equal(formatWaitInput(0), '');
+  assert.equal(formatWaitInput(undefined), '');
+});

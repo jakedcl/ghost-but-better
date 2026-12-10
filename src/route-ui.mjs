@@ -39,3 +39,24 @@ export function routeEstimateSeconds({ distanceMeters, speedMph, remainingSecond
   if (Number.isFinite(remainingSeconds)) return remainingSeconds;
   return distanceMeters / (speedMph * 1609.344 / 3600);
 }
+
+export const MAX_STOP_WAIT_MINUTES = 24 * 60;
+
+// The per-stop "wait" box takes minutes, optionally with seconds as m:ss
+// (for example 10 or 1:30). Empty or invalid text means no wait.
+export function parseWaitInput(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return 0;
+  const clock = /^(\d+):([0-5]?\d)$/.exec(text);
+  if (clock) return Math.min(Number(clock[1]) * 60 + Number(clock[2]), MAX_STOP_WAIT_MINUTES * 60);
+  const minutes = Number(text);
+  if (!Number.isFinite(minutes) || minutes <= 0) return 0;
+  return Math.round(Math.min(minutes, MAX_STOP_WAIT_MINUTES) * 60);
+}
+
+export function formatWaitInput(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  if (total % 60 === 0) return String(total / 60);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
